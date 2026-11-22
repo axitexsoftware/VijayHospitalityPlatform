@@ -17,7 +17,7 @@
           {{m.room_img(r,r.cat_name+' room '+r.number)}}
         {% endif %}
         {% for i in r.images[1:] %}<img src="{{url_for('static',filename=i.path)}}" alt="{{i.alt or 'Room photo'}}" loading="lazy" width="800" height="600">{% endfor %}
-        <section class="room-panorama-section" aria-labelledby="room-panorama-title">
+        {% if r.panorama or r.images|length>1 %}<section class="room-panorama-section" aria-labelledby="room-panorama-title">
           <h2 id="room-panorama-title">360° room view</h2>
           {% if r.panorama %}
           <div class="room-panorama" data-room-panorama aria-label="Interactive 360-degree room panorama. Drag to look around.">
@@ -47,10 +47,9 @@
             </div>
           </div>
           <p class="room-panorama-caption">360°-style preview rotates through the available room photos; it is not a continuous stitched panorama.</p>
-          {% else %}
-          <div class="room-panorama-unavailable" role="note">A 360° panorama has not been uploaded for this room yet. The tour will appear here after the property team adds and approves a 2:1 panorama image.</div>
           {% endif %}
         </section>
+        {% endif %}
       </div>
       <div class="room-detail-info">
         <span class="eyebrow">{{r.pname}} · {{'AC' if r.ac else 'Non-AC'}}</span>

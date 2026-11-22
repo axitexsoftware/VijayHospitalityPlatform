@@ -44,6 +44,15 @@ def series(db,start,end,group='day'):
 def series_totals(data):
     keys=('bookings','booked','collected','cancels','checkins','checkouts')
     return {key:sum(row[key] for row in data) for key in keys}
+def financial_period(db,start,end,collected):
+    expenses={row['kind']:row['total'] for row in db.execute(
+        "SELECT kind,COALESCE(SUM(amount_paise),0) total FROM expense_entries WHERE incurred_on BETWEEN ? AND ? GROUP BY kind",
+        (start,end))}
+    operating=expenses.get('operating',0)
+    investment=expenses.get('capital',0)
+    net_return=collected-operating-investment
+    return dict(operating=operating,investment=investment,net_return=net_return,
+                roi_pct=round(net_return/investment*100,1) if investment else 0)
 def summary(db,start,end):
     a=d(start);b=d(end);days=(b-a).days+1;rooms=one(db,"SELECT COUNT(*) FROM rooms WHERE status='active'")
     sold=one(db,f"SELECT COUNT(*) FROM room_nights n JOIN reservations s ON s.id=n.reservation_id WHERE s.status IN{LIVE} AND n.night BETWEEN ? AND ?",(start,end))

@@ -1,3 +1,10 @@
+Latest readiness check (2026-11-19)
+-----------------------------------
+Automated suite: `python -m unittest discover -s tests -t .` — 82 tests passed.
+Browser E2E: room search, Pay Online booking, mocked checkout callback, server-side signature verification, and confirmed paid balance were exercised in the local browser.
+Razorpay sandbox: not run against Razorpay; no test keys are configured. The local E2E substitutes a deterministic order and checkout script.
+Production config: startup correctly rejects the example/empty SECRET_KEY; configure a generated secret before deployment.
+
 test_block_room_and_status_board (tests.test_booking.T.test_block_room_and_status_board) ... C:\Users\Rajesh Singh\VijayHospitalityPlatform\app\__init__.py:22: ResourceWarning: unclosed file <_io.TextIOWrapper name='C:\\Users\\Rajesh Singh\\VijayHospitalityPlatform\\app\\static\\img\\manifest.json' mode='r' encoding='utf-8'>
   import json;mf=os.path.join(app.static_folder,'img','manifest.json');app.jinja_env.globals['IMG']=(json.load(open(mf,encoding='utf-8')) if os.path.exists(mf) else {})
 ResourceWarning: Enable tracemalloc to get the object allocation traceback

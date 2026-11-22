@@ -1,7 +1,7 @@
-import json,hmac,hashlib
+import json,hmac,hashlib,re,requests
 from tests.base import *
 from unittest import mock
-from app.services import booking as B,payments as P,ai
+from app.services import booking as B,payments as P,ai,otp as O
 def sig(o,p):return hmac.new(b'sekret',f'{o}|{p}'.encode(),hashlib.sha256).hexdigest()
 class Pay(Base):
     def order(self,r):
@@ -35,16 +35,40 @@ class Pay(Base):
         with mock.patch.object(P,'_rz') as gateway:
             with self.assertRaisesRegex(P.PaymentError,'tax setting'):P.create_order(self.db,r['id'])
             gateway.assert_not_called()
+    def test_confirmed_booking_can_pay_online_balance_without_duplicate_orders(self):
+        res=self.book(1)
+        with mock.patch.object(P,'_rz',return_value={'id':'order_confirmed'}) as gateway:
+            order=P.create_order(self.db,res['id'])
+            duplicate=P.create_order(self.db,res['id'])
+            gateway.assert_called_once()
+        self.assertEqual(order,duplicate)
+        self.assertEqual(order['amount'],res['total_paise'])
+        paid=P.verify(self.db,'order_confirmed','pay_confirmed',sig('order_confirmed','pay_confirmed'))
+        self.assertEqual(paid['status'],'confirmed')
+        self.assertEqual(B.outstanding(self.db,res['id']),0)
 class Fake:
     def __init__(s,*steps):s.steps=list(steps);s.seen=[]
     def __call__(s,msgs):s.seen.append(msgs);return s.steps.pop(0)
 def tc(fn,/,**a):return {'content':None,'tool_calls':[{'id':'c'+fn,'type':'function','function':{'name':fn,'arguments':json.dumps(a)}}]}
 class AI(Base):
     def tearDown(self):ai.LLM=None;super().tearDown()
+    def test_vira_clears_stale_checkout_when_checkin_is_revised(self):
+        props=[dict(row) for row in self.db.execute('SELECT id,name,slug,kind FROM properties WHERE active=1')]
+        data={'check_in':day(10),'check_out':day(12),'adults':2}
+        ai._answer_field(data,'check_in',day(20),props,[],{})
+        self.assertEqual(data['check_in'],day(20))
+        self.assertNotIn('check_out',data)
     def test_unconfigured_is_honest(self):
         ai.LLM=None;self.app.config['LLM_API_KEY']='';o=ai.reply(self.db,None,'hello');self.assertTrue(o['unavailable']);self.assertNotIn('booked',o['reply'].lower())
         home=self.app.test_client().get('/').get_data(as_text=True)
         self.assertIn('data-ai-ready="false"',home)
+    def test_local_receptionist_routes_booking_management_and_contact_prompts(self):
+        ai.LLM=None;self.app.config['LLM_API_KEY']=''
+        booking=ai.reply(self.db,None,'Manage my booking','en')
+        self.assertEqual(booking['link'],'/booking/lookup')
+        self.assertIn('booking reference',booking['reply'])
+        contact=ai.reply(self.db,None,'Contact reception','en')
+        self.assertEqual(contact['link'],'/contact')
     def test_receptionist_language_modes_and_hindi_fallback(self):
         self.assertIn('VIRA, the Vijay Intelligent Reception Assistant',ai.system_prompt(self.db));self.assertIn('Respond only in natural Hindi using Devanagari',ai.system_prompt(self.db,'hi'));self.assertIn('Respond in English',ai.system_prompt(self.db,'en'))
         ai.LLM=None;self.app.config['LLM_API_KEY']='';client=self.app.test_client();token=self.csrf(client,'/')
@@ -80,6 +104,137 @@ class AI(Base):
         self.assertIn('Room 101',category['reply']);self.assertIn(f'ci={tomorrow}',category['link']);self.assertIn(f'co={checkout}',category['link'])
         event=ai.reply(self.db,None,'I have an event enquiry','en')
         self.assertEqual(event['link'],'/contact?kind=event#enquiry');self.assertIn('event enquiry',event['reply'])
+    def test_chat_availability_returns_live_room_cards_with_approved_details(self):
+        ai.LLM=None;self.app.config['LLM_API_KEY']=''
+        self.db.execute("INSERT INTO room_images(room_id,path,alt,sort) VALUES(1,'img/room-ac-480.avif','Approved AC room',0)")
+        amenity=self.db.execute("INSERT INTO amenities(name) VALUES('Wi-Fi')").lastrowid
+        self.db.execute("INSERT INTO room_amenities(room_id,amenity_id) VALUES(1,?)",(amenity,))
+        def find_options(client):
+            csrf=self.csrf(client,'/')
+            def send(message):
+                return client.post('/api/chat',json={'message':message,'language':'en'},headers={'X-CSRF-Token':csrf}).get_json()
+            send('I want to book a room')
+            for answer in (day(10),day(12),'2 adults','0 children','1 room'):
+                send(answer)
+            return send('AC Room')
+        result=find_options(self.app.test_client())
+        self.assertIn('available rooms',result['reply'])
+        self.assertEqual(result['available_count'],2)
+        self.assertEqual(len(result['rooms']),2)
+        room=result['rooms'][0]
+        self.assertEqual(room['room_id'],1)
+        self.assertEqual(room['photos'],[{'path':'img/room-ac-480.avif','alt':'Approved AC room'}])
+        self.assertEqual(room['amenities'],['Wi-Fi'])
+        self.assertEqual(room['max_occupancy'],3)
+        self.assertGreater(room['total_rupees'],room['tax_rupees'])
+        self.assertEqual(room['check_in'],day(10))
+        self.assertEqual(room['check_out'],day(12))
+        self.db.execute("UPDATE settings SET value='0' WHERE key='room_photos_confirmed'")
+        unapproved=find_options(self.app.test_client())
+        self.assertEqual(unapproved['rooms'][0]['photos'],[])
+    def test_guided_booking_parses_compound_guests_filters_results_and_selects_second_room(self):
+        ai.LLM=None;self.app.config['LLM_API_KEY']=''
+        client=self.app.test_client();csrf=self.csrf(client,'/')
+        def send(message):
+            return client.post('/api/chat',json={'message':message,'language':'en'},headers={'X-CSRF-Token':csrf}).get_json()
+        self.assertIn('check-in date',send('I want to book a room')['reply'].lower())
+        self.assertIn('adults',send(f'{day(10)} to {day(12)}')['reply'].lower())
+        options=send('Two adults and one child.')
+        self.assertIn('available rooms',options['reply'].lower())
+        self.assertEqual(options['available_count'],3)
+        filtered=send('Show me AC rooms')
+        self.assertEqual(filtered['available_count'],2)
+        self.assertTrue(all(room['ac'] for room in filtered['rooms']))
+        selected=send('I want to book the second room')
+        self.assertIn('guest’s full name',selected['reply'])
+        conv=self.db.execute('SELECT id FROM ai_conversations ORDER BY id DESC LIMIT 1').fetchone()
+        props=[dict(row) for row in self.db.execute('SELECT id,name,slug,kind FROM properties WHERE active=1')]
+        data,_,_,_=ai._vira_state(self.db,conv['id'],props)
+        self.assertEqual(data['rooms'],1)
+        self.assertEqual((data['adults'],data['children']),(2,1))
+        self.assertEqual(data['selected_room_id'],filtered['rooms'][1]['room_id'])
+    def test_vira_requires_sms_otp_before_confirmation_and_never_stores_the_code(self):
+        ai.LLM=None;self.app.config['LLM_API_KEY']=''
+        self.app.config['SMS_WEBHOOK_URL']='https://sms.example.test/send'
+        self.app.config['SMS_WEBHOOK_TOKEN']='test-token'
+        client=self.app.test_client();csrf=self.csrf(client,'/')
+        def send(message):
+            return client.post('/api/chat',json={'message':message,'language':'en'},headers={'X-CSRF-Token':csrf}).get_json()
+        with mock.patch('app.services.otp.requests.post',return_value=mock.Mock(ok=True,status_code=202)) as sms:
+            send('I want to book a room')
+            for answer in (day(10),day(12),'2 adults','0 children','1 room','AC Room','101','Asha Kumar','9876543210','skip'):
+                result=send(answer)
+            self.assertIn('verification code',result['reply'].lower())
+            code=re.search(r'\b(\d{6})\b',sms.call_args_list[0].kwargs['json']['message']).group(1)
+            self.assertNotIn(code,sms.call_args_list[0].kwargs['json']['message'].replace(code,''))
+            wrong=f'{(int(code)+1)%1000000:06d}'
+            rejected=send(wrong)
+            self.assertIn('could not be verified',rejected['reply'])
+            self.assertEqual(self.db.execute('SELECT COUNT(*) FROM reservations').fetchone()[0],0)
+            verified=send(code)
+            self.assertIn('Shall I confirm',verified['reply'])
+            stored=[row['content'] or '' for row in self.db.execute("SELECT content FROM ai_messages WHERE role='user'")]
+            self.assertIn('[OTP code submitted]',stored)
+            self.assertFalse(any(code in message for message in stored))
+            confirmed=send('yes')
+        self.assertTrue(confirmed['booking'])
+        self.assertEqual(self.db.execute('SELECT status FROM guest_otp_challenges').fetchone()[0],'consumed')
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM reservations').fetchone()[0],1)
+    def test_otp_provider_failure_does_not_create_a_booking(self):
+        ai.LLM=None;self.app.config['LLM_API_KEY']=''
+        self.app.config['SMS_WEBHOOK_URL']='https://sms.example.test/send'
+        client=self.app.test_client();csrf=self.csrf(client,'/')
+        def send(message):
+            return client.post('/api/chat',json={'message':message,'language':'en'},headers={'X-CSRF-Token':csrf}).get_json()
+        with mock.patch('app.services.otp.requests.post',side_effect=requests.RequestException('offline')):
+            send('I want to book a room')
+            for answer in (day(10),day(12),'2 adults','0 children','1 room','AC Room','101','Asha Kumar','9876543210','skip'):
+                result=send(answer)
+        self.assertIn('/contact',result['link'])
+        self.assertIsNone(result.get('booking'))
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM reservations').fetchone()[0],0)
+    def test_otp_expiry_rate_limit_and_attempt_lockout(self):
+        self.app.config['SMS_WEBHOOK_URL']='https://sms.example.test/send'
+        with mock.patch('app.services.otp.requests.post',return_value=mock.Mock(ok=True,status_code=202)) as sms:
+            O.request_code(self.db,'limited-token','9876543210')
+            with self.assertRaises(O.OtpRateLimited):
+                O.request_code(self.db,'limited-token','9876543210')
+            code=re.search(r'\b(\d{6})\b',sms.call_args.kwargs['json']['message']).group(1)
+            challenge=self.db.execute('SELECT * FROM guest_otp_challenges').fetchone()
+            self.assertNotEqual(challenge['code_hash'],code)
+            wrong=f'{(int(code)+1)%1000000:06d}'
+            for _ in range(4):
+                self.assertFalse(O.verify_code(self.db,'limited-token','9876543210',wrong))
+            with self.assertRaises(O.OtpLocked):
+                O.verify_code(self.db,'limited-token','9876543210',wrong)
+            self.assertEqual(self.db.execute('SELECT status FROM guest_otp_challenges').fetchone()[0],'locked')
+            O.request_code(self.db,'expired-token','9876543211')
+        self.db.execute("UPDATE guest_otp_challenges SET expires_at='2000-01-01 00:00:00' WHERE conversation_token='expired-token'")
+        self.assertFalse(O.verify_code(self.db,'expired-token','9876543211','000000'))
+        self.assertEqual(self.db.execute("SELECT status FROM guest_otp_challenges WHERE conversation_token='expired-token'").fetchone()[0],'expired')
+    def test_provider_booking_tool_requires_and_consumes_guest_otp(self):
+        self.app.config['SMS_WEBHOOK_URL']='https://sms.example.test/send'
+        conv=ai.conversation(self.db);cid=conv['id']
+        search=ai.run_tool(self.db,conv,'search_availability',dict(check_in=day(10),check_out=day(12),adults=2,children=0))
+        ai._add(self.db,cid,'tool',json.dumps(search),tool_name='search_availability')
+        ai._add(self.db,cid,'user','yes')
+        room=search['rooms'][0]
+        booking=dict(room_id=room['room_id'],check_in=day(10),check_out=day(12),adults=2,children=0,
+                     name='Asha Kumar',phone='9876543210',confirmed_total_rupees=room['total_rupees'],confirmation_quote='yes')
+        blocked=ai.run_tool(self.db,conv,'create_booking',booking,latest_user_text='yes')
+        self.assertIn('OTP',blocked['error'])
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM reservations').fetchone()[0],0)
+        with mock.patch('app.services.otp.requests.post',return_value=mock.Mock(ok=True,status_code=202)) as sms:
+            sent=ai.run_tool(self.db,conv,'request_guest_otp',{'phone':booking['phone']})
+            self.assertTrue(sent['success'])
+            code=re.search(r'\b(\d{6})\b',sms.call_args.kwargs['json']['message']).group(1)
+            ai._add(self.db,cid,'user','[OTP code submitted]')
+            verified=ai.run_tool(self.db,conv,'verify_guest_otp',{'phone':booking['phone']},latest_user_text=code)
+        self.assertTrue(verified['verified'])
+        ai._add(self.db,cid,'user','yes')
+        result=ai.run_tool(self.db,conv,'create_booking',booking,latest_user_text='yes')
+        self.assertTrue(result['success'])
+        self.assertEqual(self.db.execute('SELECT status FROM guest_otp_challenges').fetchone()[0],'consumed')
     def test_vira_completes_pay_at_hotel_reservation_and_logs_notifications(self):
         ai.LLM=None;self.app.config['LLM_API_KEY']=''
         client=self.app.test_client();csrf=self.csrf(client,'/')
@@ -88,14 +243,18 @@ class AI(Base):
         first=send('I want to book a room');self.assertIn('check-in date',first['reply'])
         replies=[
             (day(10),'check-out date'),(day(12),'How many adults'),('2 adults','How many children'),
-            ('0','How many rooms'),('1','prefer'),('AC Room','available rooms'),('101','full name'),
+            ('0','available rooms'),('AC Room','available rooms'),('101','full name'),
             ('Asha Kumar','mobile number'),('9876543210','email address'),('asha@example.in','Pay at Hotel'),
         ]
         for answer,expected in replies:
             result=send(answer);self.assertIn(expected,result['reply'])
+        summary=result['booking_summary'];self.assertEqual(summary['room_number'],'101')
+        self.assertEqual((summary['check_in'],summary['check_out'],summary['adults'],summary['children']), (day(10),day(12),2,0))
+        self.assertEqual(summary['payment_method'],'Pay at Hotel')
         self.db.execute('UPDATE room_categories SET nightly_rate_paise=220000 WHERE id=1')
         stale=send('हाँ','auto')
         self.assertIn('दर बदल गई',stale['reply']);self.assertIsNone(stale['booking'])
+        self.assertGreater(stale['booking_summary']['total_paise'],summary['total_paise'])
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM reservations').fetchone()[0],0)
         booked=send('हाँ','auto')
         self.assertTrue(booked['booking']);self.assertIn('बुकिंग की पुष्टि हो गई है',booked['reply'])
@@ -120,9 +279,42 @@ class AI(Base):
             result=ai.reply(self.db,token,answer,'en')
         self.assertIn('multi-room bookings separately',result['reply']);self.assertIn('property_id=2',result['link']);self.assertIn('rooms=2',result['link'])
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM reservations').fetchone()[0],0)
+    def test_vira_searches_any_property_and_resolves_hall_name_exactly(self):
+        ai.LLM=None;self.app.config['LLM_API_KEY']=''
+        self.assertEqual(ai._date_values(day(10)),[day(10)])
+        self.assertTrue(ai._hindi('koi bhi'))
+        for slug,name,room_number in [('garden','Vijay Garden','G1'),('hall','Vijay Utsav Hall','H1')]:
+            property_id=self.db.execute("INSERT INTO properties(slug,name,kind,address) VALUES(?,?,'Hotel','Gaya')",(slug,name)).lastrowid
+            category_id=self.db.execute("""INSERT INTO room_categories(property_id,name,ac,base_price_paise,max_adults,max_children,
+                room_type,nightly_rate_paise,max_adults_approved,max_children_approved,max_occupancy,details_status,
+                inventory_status,occupancy_status,rates_status,tax_status,publication_status)
+                VALUES(?,'AC Room',1,180000,2,1,'AC room',180000,2,1,3,'approved','approved','approved','approved','approved','published')""",(property_id,)).lastrowid
+            self.db.execute("INSERT INTO rooms(property_id,category_id,number) VALUES(?,?,?)",(property_id,category_id,room_number))
+        for number in range(301,311):
+            self.db.execute("INSERT INTO rooms(property_id,category_id,number) VALUES(1,1,?)",(str(number),))
+
+        def find_rooms(property_answer):
+            first=ai.reply(self.db,None,'Check room availability','en')
+            token=first['token']
+            result=ai.reply(self.db,token,property_answer,'en')
+            self.assertIn('check-in date',result['reply'].lower())
+            for answer in (day(10),day(12),'2 adults','0 children','1 room'):
+                result=ai.reply(self.db,token,answer,'en')
+            return result
+
+        for answer in ('koi bhi','Vijay Utsav / Vijay Garden / Vijay Utsav Hall'):
+            result=find_rooms(answer)
+            self.assertEqual(result.get('available_count'),15,result)
+            self.assertEqual({room['property'] for room in result['rooms']},
+                             {'Vijay Utsav','Vijay Garden','Vijay Utsav Hall'})
+
+        hall=find_rooms('Vijay Utsav Hall')
+        self.assertEqual(hall['available_count'],1)
+        self.assertEqual(hall['rooms'][0]['property'],'Vijay Utsav Hall')
     def test_full_booking_conversation_uses_real_backend(self):
         ai.LLM=Fake(tc('search_availability',check_in=day(10),check_out=day(12),adults=2,children=0,ac=True),{'content':'Room 101 is Rs 2,240 per night. Shall I book it?'})
         o=ai.reply(self.db,None,'Two adults AC room '+day(10)+' to '+day(12));tok=o['token'];self.assertIn('Room 101',o['reply'])
+        self.assertEqual([room['room_id'] for room in o['rooms']],[1,2])
         tool=self.db.execute("SELECT content FROM ai_messages WHERE role='tool'").fetchone()[0];search=json.loads(tool);self.assertEqual(search['count'],2)
         cq=dict(room_id=1,check_in=day(10),check_out=day(12),adults=2,children=0,name='Asha Kumar',phone='9876543210')
         cq['confirmed_total_rupees']=next(room['total_rupees'] for room in search['rooms'] if room['room_id']==1)
@@ -155,9 +347,15 @@ class Web(Base):
         self.assertIn('Gaya-Nawada Road',c.get('/').get_data(as_text=True));self.assertIn('24.7981768,85.045966',c.get('/contact').get_data(as_text=True))
         home=c.get('/').get_data(as_text=True)
         self.assertIn('href="/about"',home);self.assertIn('href="/search"',home);self.assertIn('Book a Stay',home)
-        self.assertIn('Watch venue videos',home);self.assertIn('tab=video&amp;menu_slider=0',home);self.assertIn('data-slide-next',home)
+        self.assertIn('Watch venue videos',home);self.assertIn('tab=video&amp;menu_slider=0',home)
+        self.assertIn('wedding-banner-1365.avif',home);self.assertIn('home-banner-panel',home)
+        for page in (home,c.get('/properties').get_data(as_text=True),c.get('/rooms').get_data(as_text=True),c.get('/rooms/1').get_data(as_text=True),c.get('/gallery').get_data(as_text=True)):
+            self.assertNotIn('Photos coming soon',page)
+            self.assertNotIn('Pending management approval',page)
+        self.assertIn('hotel-day-3840.avif',c.get('/rooms/1').get_data(as_text=True))
+        self.assertIn('vijay-garden-entrance-3840.avif',c.get('/gallery').get_data(as_text=True))
         self.assertEqual(home.count('id="chat"'),1);self.assertIn('VIRA virtual receptionist',home);self.assertNotIn('Chat with IRA',home)
-        for control in ('id="chat-mic"','id="chat-speak"','id="chat-pause"','id="chat-stop"','id="chat-mute"','data-voice-enabled='):
+        for control in ('id="chat-mic"','id="chat-speak"','id="chat-pause"','id="chat-stop"','id="chat-mute"','id="chat-auto-speak"','data-en="Book a room"','data-voice-enabled='):
             self.assertIn(control,home)
         for text in ('Welcome to Vijay Utsav Hall','Premium hospitality. Elegant stays. Memorable celebrations.','Located near Sikhar More on Gaya-Nawada Road','Accommodation enquiries','Weddings and receptions','Family celebrations','Guest assistance','Check room availability','Enquire about an event','View gallery','Contact the property','Talk to VIRA','Gather for life’s special moments.','See the place for yourself.'):
             self.assertIn(text,home)
@@ -178,10 +376,23 @@ class Web(Base):
         self.assertIn(dtm.date.fromisoformat(day(10)).strftime('%d %b'),grouped)
         for control in ('Select a room and rate','filter-room-type','filter-facility','sort-rooms','data-clear-filters','data-room-photo','Rates from','View Rates','data-rate-total-label','search.js'):
             self.assertIn(control,grouped)
+        self.assertIn('hotel-day-3840.avif',grouped)
+        self.assertNotIn('Photos coming soon',grouped)
         facilities=c.get('/facilities').get_data(as_text=True);self.assertIn('Details to confirm',facilities);self.assertIn('Accessibility and luggage assistance',facilities)
         faq=c.get('/faq').get_data(as_text=True);self.assertIn('not confirmed event bookings',faq);self.assertIn('management-confirmed room rates',faq)
         self.assertEqual(c.get('/book',query_string=query).status_code,200)
         stylesheet=c.get('/static/css/public.css');self.assertEqual(stylesheet.status_code,200);stylesheet.close()
+    def test_room_image_upload_keeps_4k_width(self):
+        import io
+        from PIL import Image
+        from werkzeug.datastructures import FileStorage
+        from app.services.media import save_upload
+        source=io.BytesIO()
+        Image.new('RGB',(4000,1000),(120,80,40)).save(source,'JPEG')
+        source.seek(0)
+        saved=save_upload(FileStorage(stream=source,filename='room-4k.jpg'),self.up)
+        with Image.open(os.path.join(self.up,os.path.basename(saved['path']))) as image:
+            self.assertEqual(image.size,(3840,960))
     def test_unpriced_room_categories_are_visible_but_not_bookable(self):
         self.db.execute("UPDATE room_categories SET base_price_paise=0,nightly_rate_paise=NULL,rates_status='pending',publication_status='unpublished'")
         client=self.app.test_client();home=client.get('/').get_data(as_text=True);rooms=client.get('/rooms').get_data(as_text=True)
@@ -201,7 +412,7 @@ class Web(Base):
         invalid=self.app.test_client();bad_token=self.csrf(invalid,'/contact');payload.update(csrf_token=bad_token,phone='123');self.assertEqual(invalid.post('/contact',data=payload).status_code,200);self.assertEqual(self.db.execute('SELECT COUNT(*) FROM guest_enquiries').fetchone()[0],1)
         receptionist,_=self.login('rec@t.in');self.assertEqual(receptionist.get('/admin/enquiries').status_code,403)
     def test_contact_page_views_do_not_consume_submission_limit(self):
-        app=create_app(DATABASE=self.path,RATELIMIT_ENABLED=True,SECRET_KEY='test-contact-rate-limit-key')
+        app=create_app(ENV='development',SESSION_COOKIE_SECURE=False,DATABASE=self.path,RATELIMIT_ENABLED=True,SECRET_KEY='test-contact-rate-limit-key')
         client=app.test_client()
         for _ in range(12):self.assertEqual(client.get('/contact').status_code,200)
     def test_public_booking_flow_and_manage(self):
@@ -214,6 +425,21 @@ class Web(Base):
         t2=self.csrf(other,'/booking/lookup');r=other.post('/booking/lookup',data=dict(csrf_token=t2,ref=ref,phone='9876543210'));self.assertEqual(r.status_code,302)
         r=other.post(f'/booking/{ref}/cancel',data=dict(csrf_token=t2));self.assertEqual(B.get_res(self.db,ref=ref)['status'],'cancelled')
         self.assertEqual(c.post('/book',query_string=q,data=dict(name='x')).status_code,400)
+    def test_confirmed_booking_page_supports_verified_online_balance_payment(self):
+        c=self.app.test_client();csrf=self.csrf(c,'/');q=dict(room_id=1,ci=day(10),co=day(12),adults=2,children=0)
+        response=c.post('/book',query_string=q,data=dict(csrf_token=csrf,name='Ravi Sharma',phone='9876543210',email='r@x.in',pay_mode='hotel'))
+        ref=response.headers['Location'].split('/')[-1]
+        page=c.get('/booking/'+ref).get_data(as_text=True)
+        self.assertIn('Pay balance securely online',page)
+        headers={'X-CSRF-Token':csrf}
+        with mock.patch.object(P,'_rz',return_value={'id':'order_confirmed'}):
+            order=c.post('/api/payments/order',json={'reference':ref},headers=headers)
+        self.assertEqual(order.status_code,200)
+        total=self.db.execute('SELECT total_paise FROM reservations WHERE ref=?',(ref,)).fetchone()[0]
+        self.assertEqual(order.get_json()['amount'],total)
+        verified=c.post('/api/payments/verify',json={'razorpay_order_id':'order_confirmed','razorpay_payment_id':'pay_confirmed','razorpay_signature':sig('order_confirmed','pay_confirmed')},headers=headers)
+        self.assertEqual(verified.status_code,200)
+        self.assertNotIn('Pay balance securely online',c.get('/booking/'+ref).get_data(as_text=True))
     def test_api_availability_and_booking_conflict(self):
         c=self.app.test_client();t=self.csrf(c,'/');j=c.get('/api/availability',query_string=dict(check_in=day(10),check_out=day(12),adults=2)).get_json();self.assertEqual(j['count'],3)
         group=c.get('/api/availability',query_string=dict(check_in=day(10),check_out=day(12),adults=2,rooms=2)).get_json();self.assertTrue(group['can_accommodate']);self.assertEqual(group['rooms_required'],2)
@@ -311,6 +537,8 @@ class Web(Base):
         self.db.execute("UPDATE room_categories SET photos_status='pending' WHERE id=1")
         client=self.app.test_client();dates={'ci':day(10),'co':day(12),'adults':2}
         search=client.get('/search',query_string=dates).get_data(as_text=True)
+        self.assertIn('home-3840.avif',search)
+        self.assertNotIn('Photos coming soon',search)
         customer_message='Room availability and tariff details are currently being updated. Please contact our property team for the latest information and reservations.'
         self.assertEqual(search.count(customer_message),1);self.assertNotIn('Room details pending management confirmation',search)
         self.assertIn('Room options',search);self.assertIn('On request',search);self.assertIn('Ask about a room',search);self.assertIn('2 nights',search)
@@ -324,7 +552,8 @@ class Web(Base):
         blocked_booking=client.get('/book',query_string={'room_id':1,'ci':day(10),'co':day(12),'adults':2},follow_redirects=True).get_data(as_text=True)
         self.assertEqual(blocked_booking.count(customer_message),1)
         rooms=client.get('/rooms').get_data(as_text=True)
-        self.assertIn('Room photograph',rooms);self.assertIn('Pending management approval',rooms)
+        self.assertIn('home-3840.avif',rooms)
+        self.assertNotIn('Photos coming soon',rooms);self.assertNotIn('Pending management approval',rooms)
         self.assertNotIn('room-ac-480.avif',rooms);self.assertNotIn('Up to 2 adults',rooms)
         self.assertEqual(client.get('/rooms/1').status_code,404)
         gallery=client.get('/gallery').get_data(as_text=True)
@@ -363,11 +592,28 @@ class Web(Base):
         self.assertEqual(page.count(customer_message),1);self.assertIn('Room options',page);self.assertIn('Ask about a room',page)
         self.assertNotIn('3 active room listings',page);self.assertNotIn('₹1,800',page)
         self.assertNotIn('/* Shared premium hospitality system */',page)
+    def test_public_search_is_scoped_to_selected_property(self):
+        property_id=self.db.execute("INSERT INTO properties(slug,name,kind,address) VALUES('garden','Vijay Garden','Hotel','Gaya')").lastrowid
+        category_id=self.db.execute("INSERT INTO room_categories(property_id,name,ac,base_price_paise,max_adults,max_children) VALUES(?, 'AC Room',1,155000,2,1)",(property_id,)).lastrowid
+        self.db.execute("""UPDATE room_categories SET room_type='AC room',nightly_rate_paise=base_price_paise,
+            max_adults_approved=2,max_children_approved=1,max_occupancy=3,details_status='approved',
+            inventory_status='approved',occupancy_status='approved',rates_status='approved',
+            tax_status='approved',photos_status='approved',publication_status='published' WHERE id=?""",(category_id,))
+        self.db.execute("INSERT INTO rooms(property_id,category_id,number) VALUES(?,?,'301')",(property_id,category_id))
+        client=self.app.test_client();query={'ci':day(10),'co':day(12),'adults':2,'children':0,'rooms':1}
+        utsav=client.get('/search',query_string=query|{'property_id':1}).get_data(as_text=True)
+        garden=client.get('/search',query_string=query|{'property_id':property_id}).get_data(as_text=True)
+        self.assertIn('Room 101',utsav);self.assertNotIn('Room 301',utsav);self.assertIn('name="property_id" value="1"',utsav)
+        self.assertIn('Room 301',garden);self.assertNotIn('Room 101',garden);self.assertIn(f'name="property_id" value="{property_id}"',garden)
     def test_dashboard_reports_and_exports_use_real_data(self):
         from app.services import reports as R
         u={'id':1,'email':'x'};r=self.book(1,ci=0,co=2);P.record_manual(self.db,r['id'],'cash',100000,'',u);k=R.dashboard(self.db)
         self.assertEqual(k['total_rooms'],3);self.assertEqual(k['reserved'],1);self.assertEqual(k['available'],2);self.assertEqual(k['rev_day'],100000);self.assertEqual(k['checkins_today'],1)
+        self.db.execute("INSERT INTO expense_entries(kind,category,description,amount_paise,incurred_on) VALUES('operating','Utilities','Test operating cost',20000,?)",(day(0),))
+        self.db.execute("INSERT INTO expense_entries(kind,category,description,amount_paise,incurred_on) VALUES('capital','Equipment','Test investment',40000,?)",(day(1),))
+        self.db.execute("INSERT INTO expense_entries(kind,category,description,amount_paise,incurred_on) VALUES('operating','Out of range','Excluded cost',90000,?)",(day(2),))
         s=R.summary(self.db,day(0),day(1));self.assertEqual(s['nights_sold'],2);self.assertEqual(s['bookings'],1);self.assertEqual(s['ac'],2)
+        self.assertEqual((s['operating'],s['investment'],s['net_return'],s['roi_pct']),(20000,40000,40000,100.0))
         c,_=self.login();self.assertEqual(c.get('/admin/reports').status_code,200)
         x=c.get('/admin/bookings/export.xlsx');self.assertTrue(x.data.startswith(b'PK'));self.assertTrue(c.get('/admin/reports/export.pdf').data.startswith(b'%PDF'))
     def test_daily_report_series_has_zero_days_and_actual_event_counts(self):
@@ -405,7 +651,7 @@ class Web(Base):
             self.assertIn('Bookings created per day',html)
             self.assertIn('Booked value by day created',html)
     def test_security_headers_xss_and_sql_injection(self):
-        c=self.app.test_client();r=c.get('/');self.assertIn("default-src 'self'",r.headers['Content-Security-Policy']);self.assertIn("https://fonts.googleapis.com",r.headers['Content-Security-Policy']);self.assertIn("https://fonts.gstatic.com",r.headers['Content-Security-Policy']);self.assertEqual(r.headers['X-Frame-Options'],'DENY')
+        c=self.app.test_client();r=c.get('/');self.assertIn("default-src 'self'",r.headers['Content-Security-Policy']);self.assertIn("https://fonts.googleapis.com",r.headers['Content-Security-Policy']);self.assertIn("https://fonts.gstatic.com",r.headers['Content-Security-Policy']);self.assertEqual(r.headers['X-Frame-Options'],'DENY');self.assertIn('microphone=(self)',r.headers['Permissions-Policy'])
         self.book(1,name='<script>alert(1)</script>',phone='9855555555');oc,_=self.login();page=oc.get('/admin/bookings').get_data(as_text=True);self.assertNotIn('<script>alert(1)</script>',page);self.assertIn('&lt;script&gt;',page)
         self.assertEqual(oc.get('/admin/bookings',query_string={'q':"x' OR '1'='1"}).status_code,200);self.assertEqual(self.db.execute('SELECT COUNT(*) FROM reservations').fetchone()[0],1)
     def test_admin_room_and_booking_management(self):

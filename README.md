@@ -59,8 +59,8 @@ Admin → **Configuration** provides the hotel identity wizard, validated JSON i
 - Security: hashed passwords, 5-attempt lockout, role permissions, CSRF on every form and API write, rate limits, parameterised SQL, escaped output, CSP and security headers, secure cookies in production, no secrets in code or logs.
 
 ## Known limits (be aware before launch)
-- **Not tested against live services** (this was built without internet access): Razorpay, the LLM provider, SMTP, WhatsApp and SMS are coded to their public APIs and tested with stand-ins only. Test each in sandbox/test mode first.
-- **Not tested in a real browser**: layouts are responsive by design and the pages render, but check phone and desktop views yourself.
+- **External services still need provider verification**: Razorpay, the LLM provider, SMTP, WhatsApp and SMS are tested with stand-ins only. A local browser checkout simulation verified order creation and server signature verification, but no Razorpay sandbox credentials are configured here. Test each integration with its provider sandbox before launch.
+- **Browser coverage is limited**: local desktop and mobile browser flows were checked for room search, VIRA booking, and the mocked payment checkout. Verify supported browsers and real devices before launch.
 - **Banquet and event booking is not part of this application.** Vijay Garden rooms are bookable here; events remain enquiry-based.
 - SQLite suits one server and moderate traffic. The rate limiter is in memory (per process). For several servers use PostgreSQL and Redis (the SQL is standard but would need a driver change).
 - Tax is one configurable percentage (`TAX_PERCENT`), not slab-based GST. Confirm the correct rate with your accountant.

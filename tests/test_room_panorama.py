@@ -85,7 +85,8 @@ class RoomPanoramaTests(Base):
         self.assertEqual(self.db.execute("SELECT photos_status FROM room_categories WHERE id=1").fetchone()[0],'pending')
 
         hidden=client.get('/rooms/1').get_data(as_text=True)
-        self.assertIn('not been uploaded',hidden)
+        self.assertNotIn('room-panorama-title',hidden)
+        self.assertIn('hotel-day-3840.avif',hidden)
         self.db.execute("UPDATE room_categories SET photos_status='approved' WHERE id=1")
         visible=client.get('/rooms/1').get_data(as_text=True)
         self.assertIn('Interactive 360-degree room panorama',visible)

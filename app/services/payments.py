@@ -17,11 +17,19 @@ def _txn(db,pid,kind,amount=None,ref=None,payload=None):
     db.execute('INSERT INTO transactions(payment_id,kind,amount_paise,gateway_ref,payload,created_at) VALUES(?,?,?,?,?,?)',(pid,kind,amount,ref,json.dumps(payload)[:4000] if payload is not None else None,now_s()))
 def create_order(db,rid):
     res=B.get_res(db,rid)
-    if res['status']!='pending':raise PaymentError('This booking is not awaiting payment.')
+    if res['status'] not in ('pending','confirmed'):raise PaymentError('This booking is not awaiting payment.')
     if not B.tax_configuration(db,res['category_id'])[1]:raise PaymentError('Online payments are disabled until management confirms the applicable tax setting.')
-    pct=int(setting(db,'advance_percent','100'));due=B.outstanding(db,rid);amt=max(100,round(due*pct/100))
+    due=B.outstanding(db,rid)
+    pct=int(setting(db,'advance_percent','100')) if res['status']=='pending' else 100
+    amt=max(100,round(due*pct/100))
     if amt>due:amt=due
     if amt<=0:raise PaymentError('Nothing is due on this booking.')
+    existing=db.execute("""SELECT gateway_order_id,amount_paise FROM payments
+        WHERE reservation_id=? AND method='razorpay' AND status='created'
+        AND gateway_order_id IS NOT NULL ORDER BY id DESC LIMIT 1""",(rid,)).fetchone()
+    if existing:
+        if existing['amount_paise']!=amt:raise PaymentError('An online payment is already in progress. Complete it or contact the property team.')
+        return dict(order_id=existing['gateway_order_id'],amount=existing['amount_paise'],currency='INR',key_id=current_app.config['RAZORPAY_KEY_ID'],reference=res['ref'])
     o=_rz('POST','/orders',{'amount':amt,'currency':'INR','receipt':res['ref'],'notes':{'booking':res['ref']}})
     with tx(db):
         pid=db.execute("INSERT INTO payments(reservation_id,method,amount_paise,status,gateway_order_id,created_at) VALUES(?,?,?,?,?,?)",(rid,'razorpay',amt,'created',o['id'],now_s())).lastrowid

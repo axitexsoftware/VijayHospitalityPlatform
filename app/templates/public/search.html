@@ -87,9 +87,7 @@
       <div class="hotel-room-list" data-room-list>
         {% if inventory_pending %}
         <article class="hotel-room-card pending-room-card">
-          <div class="room-card-photo pending-room-photo" aria-label="Room photograph pending management approval">
-            <div class="room-photo-placeholder"><span>Room photograph</span><small>Pending management approval</small></div>
-          </div>
+          <div class="room-card-photo property-photo-fallback" aria-label="Vijay Hospitality property view">{{m.pic('home','Vijay Hospitality property view')}}</div>
           <div class="room-card-information">
             <span class="room-type-badge">Room information</span>
             <h3>Room options</h3>
@@ -102,16 +100,17 @@
         {% else %}
         {% for r in res %}
         {% set gallery = r.images if r.images else r.cat_images %}
+        {% set photo_fallback = 'vijay-garden-entrance' if 'garden' in r.pname|lower else 'hotel-day' %}
         {% set room_description = r.description or r.cat_desc %}
         <article class="hotel-room-card" data-room-card data-ac="{{'ac' if r.ac else 'nonac'}}" data-price="{{r.quote.avg}}" data-category="{{r.cat_name|lower}}" data-amenities="{{r.amenities|join('|')|lower}}">
           <div class="room-card-photo" data-room-gallery>
             {% if gallery %}
               {% set first_image = gallery[0] %}
               {% set first_path = first_image.path if r.images else first_image.path.replace('.jpg','-480.jpg') %}
-              <img data-room-photo src="{{url_for('static',filename=first_path)}}" alt="{{first_image.alt if r.images and first_image.alt else (first_image.caption if not r.images else r.cat_name)}}" loading="lazy" width="800" height="600">
+              <img data-room-photo src="{{url_for('static',filename=first_path)}}" data-fallback="{{url_for('static',filename='img/'+photo_fallback+'-3840.avif')}}" data-fallback-alt="{{r.pname}} property view" alt="{{first_image.alt if r.images and first_image.alt else (first_image.caption if not r.images else r.cat_name)}}" loading="lazy" width="800" height="600">
               <div class="room-gallery-sources" hidden>{% for image in gallery %}{% set image_path = image.path if r.images else image.path.replace('.jpg','-480.jpg') %}<span data-gallery-image data-src="{{url_for('static',filename=image_path)}}" data-alt="{{image.alt if r.images and image.alt else (image.caption if not r.images else r.cat_name ~ ' room')}}"></span>{% endfor %}</div>
             {% else %}
-              <div class="room-photo-placeholder"><span>Room photograph</span><small>Pending management approval</small></div>
+              {{m.room_img(r,r.pname+' property view')}}
             {% endif %}
             {% if gallery|length>1 %}<div class="room-gallery-controls"><button type="button" data-gallery-prev aria-label="Previous room photo">‹</button><span><b data-gallery-index>1</b> / {{gallery|length}}</span><button type="button" data-gallery-next aria-label="Next room photo">›</button></div>{% elif gallery %}<span class="room-photo-count">1 photo</span>{% endif %}
           </div>
@@ -123,7 +122,7 @@
             <p class="room-card-description">{{room_description or 'Room features and amenities are listed as provided by the property.'}}</p>
             <ul class="room-result-facts"><li>Up to {{r.max_adults}} adult{{'' if r.max_adults==1 else 's'}}</li><li>Up to {{r.max_children}} child{{'' if r.max_children==1 else 'ren'}}</li><li>Maximum {{r.max_occupancy}} guests total</li><li>{{r.available_count}} available in this category</li>{% if r.floor %}<li>Floor {{r.floor}}</li>{% endif %}</ul>
             {% if r.amenities %}<ul class="room-amenity-list" aria-label="Room facilities">{% for amenity in r.amenities %}<li>{{amenity}}</li>{% endfor %}</ul>{% else %}<p class="room-no-amenities">Room facilities not listed.</p>{% endif %}
-            <details class="room-detail-disclosure"><summary>View details</summary><div class="room-detail-content"><h4>{{r.cat_name}} · Room {{r.number}}</h4><p>{{room_description or 'No further room description has been provided.'}}</p>{% if r.cat_desc and r.cat_desc!=room_description %}<p>{{r.cat_desc}}</p>{% endif %}{% if r.floor %}<p><strong>Floor:</strong> {{r.floor}}</p>{% endif %}<p><strong>Maximum occupancy:</strong> {{r.max_adults}} adults, {{r.max_children}} children</p>{% if r.amenities %}<h5>Room facilities</h5><ul>{% for amenity in r.amenities %}<li>{{amenity}}</li>{% endfor %}</ul>{% endif %}{% if gallery|length>1 %}<div class="room-detail-gallery">{% for image in gallery %}{% set image_path = image.path if r.images else image.path.replace('.jpg','-480.jpg') %}<img src="{{url_for('static',filename=image_path)}}" alt="{{image.alt if r.images and image.alt else (image.caption if not r.images else r.cat_name ~ ' room')}}" loading="lazy" width="480" height="360" data-fallback="{{url_for('static',filename='img/room-b-480.avif')}}">{% endfor %}</div>{% endif %}<p class="room-policy-note">Cancellation terms follow the configured policy: free cancellation up to {{policy_hours}} hours before check-in; later cancellations refund {{late_refund_percent}}% of the amount paid. Check-in/check-out times and any additional property rules should be confirmed with the property.</p><a href="/rooms/{{r.id}}">Open full room page</a></div></details>
+            <details class="room-detail-disclosure"><summary>View details</summary><div class="room-detail-content"><h4>{{r.cat_name}} · Room {{r.number}}</h4><p>{{room_description or 'No further room description has been provided.'}}</p>{% if r.cat_desc and r.cat_desc!=room_description %}<p>{{r.cat_desc}}</p>{% endif %}{% if r.floor %}<p><strong>Floor:</strong> {{r.floor}}</p>{% endif %}<p><strong>Maximum occupancy:</strong> {{r.max_adults}} adults, {{r.max_children}} children</p>{% if r.amenities %}<h5>Room facilities</h5><ul>{% for amenity in r.amenities %}<li>{{amenity}}</li>{% endfor %}</ul>{% endif %}{% if gallery|length>1 %}            <div class="room-detail-gallery">{% for image in gallery %}{% set image_path = image.path if r.images else image.path.replace('.jpg','-480.jpg') %}<img data-room-gallery-photo src="{{url_for('static',filename=image_path)}}" data-fallback="{{url_for('static',filename='img/'+photo_fallback+'-3840.avif')}}" data-fallback-alt="{{r.pname}} property view" alt="{{image.alt if r.images and image.alt else (image.caption if not r.images else r.cat_name ~ ' room')}}" loading="lazy" width="480" height="360">{% endfor %}</div>{% endif %}<p class="room-policy-note">Cancellation terms follow the configured policy: free cancellation up to {{policy_hours}} hours before check-in; later cancellations refund {{late_refund_percent}}% of the amount paid. Check-in/check-out times and any additional property rules should be confirmed with the property.</p><a href="/rooms/{{r.id}}">Open full room page</a></div></details>
           </div>
 
           <div class="room-card-rate">
@@ -140,11 +139,11 @@
           {% elif inventory_count==0 and active_room_count %}
           <h2>Room rates are not published yet</h2>
           <p>{{active_room_count}} active room listing{{'' if active_room_count==1 else 's'}} are configured, but current rates have not been published. Online search cannot confirm a bookable stay until rates are set. Ask the property team about your dates, room type, occupancy and current tariff.</p>
-          {% if room_previews %}<div class="enquiry-room-options">{% for option in room_previews %}<article class="enquiry-room-option"><div class="room-photo-placeholder"><span>Room photograph</span><small>Pending management approval</small></div><div><span>{{option.pname}}</span><h3>{{option.name}}</h3><small>Rates on request · availability subject to confirmation</small></div><a class="btn ghost" href="/contact?kind=room#enquiry">Ask about this option</a></article>{% endfor %}</div>{% endif %}
+          {% if room_previews %}<div class="enquiry-room-options">{% for option in room_previews %}<article class="enquiry-room-option">{{m.room_img(option,option.pname+' property view')}}<div><span>{{option.pname}}</span><h3>{{option.name}}</h3><small>Rates on request · availability subject to confirmation</small></div><a class="btn ghost" href="/contact?kind=room#enquiry">Ask about this option</a></article>{% endfor %}</div>{% endif %}
           {% elif inventory_count==0 %}
           <h2>Room options require a quick enquiry</h2>
           <p>No rooms are currently published for online search on those dates. The property team can confirm current room options, inventory and rates for your stay.</p>
-          {% if room_previews %}<div class="enquiry-room-options">{% for option in room_previews %}<article class="enquiry-room-option"><div class="room-photo-placeholder"><span>Room details</span><small>Subject to confirmation</small></div><div><span>{{option.pname}}</span><h3>{{option.name}}</h3><small>Rates, photos and occupancy details on request</small></div><a class="btn ghost" href="/contact?kind=room#enquiry">Ask about this option</a></article>{% endfor %}</div>{% endif %}
+          {% if room_previews %}<div class="enquiry-room-options">{% for option in room_previews %}<article class="enquiry-room-option">{{m.room_img(option,option.pname+' property view')}}<div><span>{{option.pname}}</span><h3>{{option.name}}</h3><small>Rates and occupancy details on request</small></div><a class="btn ghost" href="/contact?kind=room#enquiry">Ask about this option</a></article>{% endfor %}</div>{% endif %}
           {% else %}
           <h2>No rooms available for those dates</h2>
           <p>Try different dates, adjust your guest count or ask the property team for help.</p>

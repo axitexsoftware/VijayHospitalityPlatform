@@ -6,14 +6,15 @@ from ..security import rate_limit,rate_ok
 from ..util import today,now_s,d
 from ..services import booking as B,payments as P,notify,dynamic_pricing as DP
 bp=Blueprint('public',__name__)
-GALLERY=[('home','Vijay Utsav Hall hotel building with the paved lawn in front'),('hotel-night','Vijay Utsav Hall hotel lit up at night'),('hotel-decor','Hotel entrance decorated for an event'),
+GALLERY=[('vijay-garden-entrance','Vijay Garden entrance arch'),('vijay-garden-wedding','Wedding reception on the Vijay Garden lawn'),('vijay-utsav-mandap','Wedding stage at Vijay Utsav Hall'),
+ ('home','Vijay Utsav Hall hotel building with the paved lawn in front'),('hotel-night','Vijay Utsav Hall hotel lit up at night'),('hotel-decor','Hotel entrance decorated for an event'),
  ('garden-gate','Vijay Garden entrance arch'),('lawn-stage','Banquet lawn with decorated stage'),('event-stage','Event stage and open lawn'),('garden-stage','Landscaped garden with stage'),('floral','Floral entrance arch'),('walkway','Garden walkway with arches')]
 FACILITIES=[
-    dict(id='comfort',eyebrow='Accommodation details',title='Room options and amenities',description='Room categories, occupancy, rates and room photographs are subject to management confirmation. Contact the property team for current details.',items=['Room categories and rates confirmed directly','Room facilities confirmed for your stay','Occupancy details subject to management confirmation']),
+    dict(id='comfort',eyebrow='Accommodation details',title='Room options and amenities',description='Room categories, occupancy, and rates can vary by property. Contact the property team for current details.',items=['Room categories and rates confirmed directly','Room facilities confirmed for your stay','Occupancy details subject to management confirmation']),
     dict(id='arrival',eyebrow='Plan your arrival',title='Arrival and access arrangements',description='Confirm arrival times, parking and accessibility arrangements with the property before travelling.',items=['Check-in and check-out times','Parking availability and arrangements','Accessibility and luggage assistance']),
     dict(id='support',eyebrow='Guest support',title='Booking and guest assistance',description='The website shows current booking options where they have been configured. Contact the property about anything not listed.',items=['Contact details for each property','Payment options shown during booking','Changes, cancellations and refund terms']),
     dict(id='events',eyebrow='Weddings and celebrations',title='Plan an event enquiry',description='Share your event requirements with the property team. An enquiry is not a confirmed event booking.',items=['Weddings and marriage functions','Receptions, engagements and family celebrations','Dates, capacity, catering and prices confirmed directly'])]
-FAQ=[('What are the check-in and check-out times?','Please use the times shown in your booking details or confirm them with the property before arrival.'),('Which room types are available?','Room categories, occupancy details, photographs and rates are subject to management confirmation. Please contact the property team to confirm current options and availability.'),('How do I book a room?','Online booking is available only when management-confirmed room rates, occupancy details and applicable tax are published. Until then, please contact the property team.'),('Which payment methods are accepted?','Contact the property to confirm current payment arrangements.'),('Can I change or cancel my booking?','Use Manage booking with your booking reference and mobile number. Review the terms shown with your booking, or contact the property if you need help.'),('Can I book a wedding or event online?','The website accepts event enquiries, not confirmed event bookings. Send your preferred date, event type and guest estimate; the property team will confirm availability, capacity, arrangements and prices.'),('Which facilities are available?','Facilities and amenities can vary by room and property. Confirm any important requirement directly with the property.'),('Where is Vijay Utsav Hall?','The property address and directions are listed on the Properties and Contact pages. Please confirm the best approach route with the property if needed.')]
+FAQ=[('What are the check-in and check-out times?','Please use the times shown in your booking details or confirm them with the property before arrival.'),('Which room types are available?','Room categories, occupancy details and rates are subject to management confirmation. Please contact the property team to confirm current options and availability.'),('How do I book a room?','Online booking is available only when management-confirmed room rates, occupancy details and applicable tax are published. Until then, please contact the property team.'),('Which payment methods are accepted?','Contact the property to confirm current payment arrangements.'),('Can I change or cancel my booking?','Use Manage booking with your booking reference and mobile number. Review the terms shown with your booking, or contact the property if you need help.'),('Can I book a wedding or event online?','The website accepts event enquiries, not confirmed event bookings. Send your preferred date, event type and guest estimate; the property team will confirm availability, capacity, arrangements and prices.'),('Which facilities are available?','Facilities and amenities can vary by room and property. Confirm any important requirement directly with the property.'),('Where is Vijay Utsav Hall?','The property address and directions are listed on the Properties and Contact pages. Please confirm the best approach route with the property if needed.')]
 def props():return get_db().execute('SELECT * FROM properties WHERE active=1 ORDER BY id').fetchall()
 def cats():
     db=get_db();out=[]
@@ -35,7 +36,7 @@ def cats():
 def category_previews():
     approval=B.inventory_configuration(get_db())
     if not approval['rates_confirmed'] or not approval['occupancy_confirmed'] or not approval['rooms_confirmed']:return []
-    return [dict(r) for r in get_db().execute("""SELECT c.id,c.name,c.ac,c.description,c.image,p.name pname
+    return [dict(r) for r in get_db().execute("""SELECT c.id,c.property_id,c.name,c.ac,c.description,c.image,p.name pname
         FROM room_categories c JOIN properties p ON p.id=c.property_id
         WHERE c.active=1 AND p.active=1
         AND c.details_status='approved' AND c.inventory_status='approved'
@@ -95,20 +96,32 @@ def room(rid):
     return render_template('public/room.html',r=r,today=today().isoformat(),tomorrow=(today()+dtm.timedelta(days=1)).isoformat(),price=B.price_per_night(db,r,today().isoformat()),tax_configured=B.tax_configuration(db,r['category_id'])[1])
 @bp.get('/search')
 def search():
-    db=get_db();f={k:request.args.get(k,'') for k in('ci','co','adults','children','rooms','cat','budget')};res=None;err={};publication=B.inventory_configuration(db);published=B.inventory_publication_error(db) is None;inventory_count=db.execute(f'SELECT COUNT(*) FROM ({B.ROOM_SQL})').fetchone()[0] if published else 0;categories=cats()
+    db=get_db();f={k:request.args.get(k,'') for k in('ci','co','adults','children','rooms','cat','budget','property_id')};res=None;err={};publication=B.inventory_configuration(db);published=B.inventory_publication_error(db) is None
+    inventory_query=f'SELECT COUNT(*) FROM ({B.ROOM_SQL}'
+    inventory_args=()
+    if f['property_id']:
+        inventory_query+=' AND p.id=?';inventory_args=(f['property_id'],)
+    inventory_query+=')'
+    inventory_count=db.execute(inventory_query,inventory_args).fetchone()[0] if published else 0
+    categories=cats()
+    if f['property_id']:categories=[category for category in categories if str(category['property_id'])==f['property_id']]
     if not published:
         messages=session.get('_flashes',[])
         session['_flashes']=[(category,message) for category,message in messages
             if not ('room' in message.casefold() and 'management confirmation' in message.casefold()
             and any(term in message.casefold() for term in ('rate','occupancy','inventory')))]
-    active_room_count=db.execute("SELECT COUNT(*) FROM rooms r JOIN room_categories c ON c.id=r.category_id JOIN properties p ON p.id=r.property_id WHERE r.status='active' AND c.active=1 AND p.active=1 AND c.inventory_status='approved'").fetchone()[0]
+    active_room_sql="SELECT COUNT(*) FROM rooms r JOIN room_categories c ON c.id=r.category_id JOIN properties p ON p.id=r.property_id WHERE r.status='active' AND c.active=1 AND p.active=1 AND c.inventory_status='approved'"
+    active_room_args=()
+    if f['property_id']:
+        active_room_sql+=' AND p.id=?';active_room_args=(f['property_id'],)
+    active_room_count=db.execute(active_room_sql,active_room_args).fetchone()[0]
     nights=0;search_properties=[];available_amenities=[];category_count=0
     if f['ci'] and f['co']:
         try:
             requested_rooms=int(f['rooms'] or 1)
             if not 1<=requested_rooms<=10:raise ValueError('Choose between 1 and 10 rooms.')
             bud=int(float(f['budget'])*100) if f['budget'] else None
-            res=B.search(db,f['ci'],f['co'],f['adults'] or 1,f['children'] or 0,category_id=f['cat'] or None,max_price_paise=bud,rooms=requested_rooms)
+            res=B.search(db,f['ci'],f['co'],f['adults'] or 1,f['children'] or 0,category_id=f['cat'] or None,property_id=f['property_id'] or None,max_price_paise=bud,rooms=requested_rooms)
             stay_start=d(f['ci'])
             nights=(d(f['co'])-stay_start).days
             counts={}
@@ -126,9 +139,13 @@ def search():
             else:err=e.errors or {'dates':str(e)}
         except ValueError as e:err={'rooms' if 'room' in str(e) else 'budget':str(e) or 'Enter a valid value.'}
     property_ids={room['pid'] for room in res or []}
-    search_properties=[dict(p) for p in props() if not property_ids or p['id'] in property_ids]
+    search_properties=[dict(p) for p in props()
+        if (not f['property_id'] or str(p['id'])==f['property_id'])
+        and (not property_ids or p['id'] in property_ids)]
+    room_previews=category_previews()
+    if f['property_id']:room_previews=[option for option in room_previews if str(option['property_id'])==f['property_id']]
     tax_configured=all(room['quote']['tax_configured'] for room in res) if res else B.tax_configuration(db)[1]
-    return render_template('public/search.html',f=f,res=res,err=err,cats=categories,today=today().isoformat(),inventory_count=inventory_count,active_room_count=active_room_count,room_previews=category_previews(),nights=nights,search_properties=search_properties,available_amenities=available_amenities,category_count=category_count,policy_hours=current_app.config['CANCEL_FREE_HOURS'],late_refund_percent=current_app.config['LATE_CANCEL_REFUND_PERCENT'],online_payment_ready=P.configured(),tax_configured=tax_configured,inventory_publication=publication,inventory_pending=not published)
+    return render_template('public/search.html',f=f,res=res,err=err,cats=categories,today=today().isoformat(),inventory_count=inventory_count,active_room_count=active_room_count,room_previews=room_previews,nights=nights,search_properties=search_properties,available_amenities=available_amenities,category_count=category_count,policy_hours=current_app.config['CANCEL_FREE_HOURS'],late_refund_percent=current_app.config['LATE_CANCEL_REFUND_PERCENT'],online_payment_ready=P.configured(),tax_configured=tax_configured,inventory_publication=publication,inventory_pending=not published)
 @bp.route('/book',methods=['GET','POST'])
 @rate_limit('book',12,600)
 def book():
@@ -190,7 +207,7 @@ def receipt(ref):
 @bp.get('/gallery')
 def gallery():
     items=media_items(get_db(),'gallery')
-    return render_template('public/gallery.html',items=items if items else GALLERY)
+    return render_template('public/gallery.html',items=GALLERY+items)
 @bp.get('/facilities')
 def facilities():return render_template('public/facilities.html',facilities=FACILITIES)
 @bp.get('/about')

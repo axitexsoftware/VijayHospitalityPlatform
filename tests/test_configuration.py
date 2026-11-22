@@ -4,15 +4,21 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from .base import Base
-from app import create_app,configuration as HC
+from app import create_app,configuration as HC,config as app_config
 from app.db import connect
 from app.security import hash_password
 from app.services import booking as B,notify
 
 
 class ConfigurationTests(Base):
+    def test_production_rejects_example_secret_placeholder(self):
+        with patch.dict(os.environ,{'APP_ENV':'production','SECRET_KEY':'change-me-to-a-long-random-string-of-32-plus-characters'}):
+            with self.assertRaisesRegex(RuntimeError,'generated value'):
+                app_config.load()
+
     def test_legacy_receptionist_name_defaults_to_vira(self):
         config=copy.deepcopy(HC.DEFAULT_CONFIG)
         config['integrations']['ai']['assistant_name']='Kabita'
@@ -38,7 +44,7 @@ class ConfigurationTests(Base):
 
     def test_sample_configuration_imports_only_into_an_empty_installation(self):
         path=tempfile.mktemp(suffix='.db')
-        app=create_app(DATABASE=path,UPLOAD_DIR=self.up,RATELIMIT_ENABLED=False,SECRET_KEY='empty-install-test-secret')
+        app=create_app(ENV='development',SESSION_COOKIE_SECURE=False,DATABASE=path,UPLOAD_DIR=self.up,RATELIMIT_ENABLED=False,SECRET_KEY='empty-install-test-secret')
         db=connect(path)
         db.execute('INSERT INTO users(email,name,password_hash,role) VALUES(?,?,?,?)',
             ('owner@example.test','Owner',hash_password('Passw0rd!!x'),'owner'))

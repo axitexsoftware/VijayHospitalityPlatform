@@ -160,7 +160,7 @@ def chat():
     j=request.get_json(silent=True) or {};db=get_db()
     out=ai.reply(db,session.get('chat_token'),j.get('message',''),j.get('language','auto'));session['chat_token']=out['token']
     if out.get('booking'):session['refs']=(session.get('refs',[])+[out['booking']])[-10:]
-    return jsonify(reply=out['reply'],status=out.get('status'),booking=out.get('booking'),link=out.get('link'),unavailable=out.get('unavailable',False))
+    return jsonify(reply=out['reply'],status=out.get('status'),booking=out.get('booking'),link=out.get('link'),unavailable=out.get('unavailable',False),rooms=out.get('rooms',[]),available_count=out.get('available_count'),booking_summary=out.get('booking_summary'))
 @bp.get('/chat')
 @rate_limit('chat-history',60,60)
 def chat_history():

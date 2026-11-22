@@ -142,6 +142,14 @@ body:not(.adm) .property-phone{display:inline-block;margin-top:8px;font-size:.86
 body:not(.adm) .home-room-card .in{gap:9px}
 body:not(.adm) .home-room-card .in p{min-height:3.2em}
 body:not(.adm) .home-room-card .btn{margin-top:8px}
+.room-image-fallback{position:relative;display:block;min-width:0;min-height:180px;overflow:hidden;aspect-ratio:4/3;background:#e7e8e4}
+.room-image-fallback picture,.room-image-fallback picture img{display:block;width:100%;height:100%;object-fit:cover}
+.room-image-fallback>span{position:absolute;right:8px;bottom:8px;padding:4px 7px;border-radius:4px;background:rgba(20,27,22,.68);color:#fff;font-size:.66rem}
+.room-card-photo .room-image-fallback{position:absolute;inset:0;min-height:0;aspect-ratio:auto}
+.room-preview-card>.room-image-fallback{aspect-ratio:16/10;min-height:0}
+.enquiry-room-option>.room-image-fallback{width:70px;height:62px;min-height:0;aspect-ratio:auto}
+.enquiry-room-option .room-image-fallback>span{display:none}
+.rc .room-image-fallback{height:100%}
 body:not(.adm) .guest-service-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--guest-line);border-bottom:1px solid var(--guest-line)}
 body:not(.adm) .guest-service-row article{padding:22px;border-right:1px solid var(--guest-line)}
 body:not(.adm) .guest-service-row article:last-child{border:0}
@@ -874,3 +882,23 @@ body:not(.adm) .guest-searchbar{
   body:not(.adm) .room-card-photo{min-height:0;aspect-ratio:4/3}
   body:not(.adm) .room-card-rate{grid-column:auto;grid-template-columns:minmax(0,1fr) auto}
 }
+
+@media(max-width:420px){
+  body:not(.adm) .search-result-controls{grid-template-columns:minmax(0,1fr)}
+  body:not(.adm) .hotel-room-card .room-card-rate{grid-template-columns:minmax(0,1fr)}
+  body:not(.adm) .hotel-room-card .rate-book-button{width:100%}
+  body:not(.adm) .confirmation-ref{max-width:100%;overflow-wrap:anywhere;letter-spacing:.04em}
+  body:not(.adm) .contact-details a{flex:1 1 140px}
+}
+
+body:not(.adm) .hero.home-banner{min-height:0;display:block;background:#42121c;color:var(--guest-ink)}
+body:not(.adm) .hero.home-banner::after{display:none}
+body:not(.adm) .hero.home-banner picture{position:static;display:block}
+body:not(.adm) .hero.home-banner img{position:static;display:block;width:100%;height:auto;object-fit:contain}
+body:not(.adm) .home-banner-panel{background:#fff}
+body:not(.adm) .home-banner-panel>.wrap{display:flex;align-items:center;justify-content:space-between;gap:24px;padding-block:22px}
+body:not(.adm) .home-banner-panel h1{max-width:24ch;margin:0;color:var(--color-royal-wine);font-size:clamp(1.7rem,3vw,2.4rem);line-height:1.12}
+body:not(.adm) .home-banner-panel p{max-width:58ch;margin:8px 0 0;color:var(--guest-muted);font-size:.9rem;line-height:1.65}
+body:not(.adm) .home-banner-panel .acts{flex:0 0 auto;margin:0}
+@media(max-width:900px){body:not(.adm) .home-banner-panel>.wrap{align-items:flex-start;flex-direction:column;gap:16px}}
+@media(max-width:560px){body:not(.adm) .home-banner-panel .acts{width:100%;gap:8px}body:not(.adm) .home-banner-panel .btn{flex:1 1 145px;padding-inline:10px}}

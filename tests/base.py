@@ -6,7 +6,7 @@ def day(n):return (dtm.date.today()+dtm.timedelta(days=n)).isoformat()
 class Base(unittest.TestCase):
     def setUp(self):
         self.path=tempfile.mktemp(suffix='.db');self.up=tempfile.mkdtemp()
-        self.app=create_app(DATABASE=self.path,UPLOAD_DIR=self.up,RATELIMIT_ENABLED=False,SECRET_KEY='test-secret-key-not-for-production',RAZORPAY_KEY_ID='rzp_test_x',RAZORPAY_KEY_SECRET='sekret',RAZORPAY_WEBHOOK_SECRET='whsec',TAX_PERCENT=12)
+        self.app=create_app(ENV='development',SESSION_COOKIE_SECURE=False,DATABASE=self.path,UPLOAD_DIR=self.up,RATELIMIT_ENABLED=False,SECRET_KEY='test-secret-key-not-for-production',RAZORPAY_KEY_ID='rzp_test_x',RAZORPAY_KEY_SECRET='sekret',RAZORPAY_WEBHOOK_SECRET='whsec',TAX_PERCENT=12)
         db=connect(self.path);self.db=db
         db.execute("INSERT INTO settings(key,value) VALUES('test_rate_label','TEST ONLY - NOT APPROVED')")
         db.execute("INSERT INTO settings(key,value) VALUES('tax_percent','12')")

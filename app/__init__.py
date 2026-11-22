@@ -19,7 +19,11 @@ def create_app(**over):
     if app.config['ENV']=='production' or os.environ.get('LOG_FILE'):
         os.makedirs('instance',exist_ok=True);h=RotatingFileHandler(os.environ.get('LOG_FILE','instance/app.log'),maxBytes=2_000_000,backupCount=5);h.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'));app.logger.addHandler(h);app.logger.setLevel(logging.INFO)
     app.teardown_appcontext(dbm.close_db);app.before_request(security.load_user);app.before_request(security.check_csrf);app.after_request(security.add_headers)
-    import json;mf=os.path.join(app.static_folder,'img','manifest.json');app.jinja_env.globals['IMG']=(json.load(open(mf,encoding='utf-8')) if os.path.exists(mf) else {})
+    import json
+    mf=os.path.join(app.static_folder,'img','manifest.json')
+    if os.path.exists(mf):
+        with open(mf,encoding='utf-8') as manifest:app.jinja_env.globals['IMG']=json.load(manifest)
+    else:app.jinja_env.globals['IMG']={}
     app.jinja_env.filters['inr']=inr;app.jinja_env.filters['dmy']=lambda s:d(s[:10]).strftime('%d %b %Y') if s else ''
     app.jinja_env.filters['label']=lambda s:(s or '').replace('_',' ').title()
     app.jinja_env.globals.update(csrf_token=security.csrf_token,has_perm=security.has_perm,site_url=app.config['SITE_URL'])

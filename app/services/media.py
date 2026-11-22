@@ -41,7 +41,7 @@ def save_upload(upload, upload_dir):
     main_path = os.path.join(upload_dir, main_name)
     thumb_path = os.path.join(upload_dir, thumb_name)
     try:
-        image.thumbnail((1920, 1920), Image.Resampling.LANCZOS)
+        image.thumbnail((3840, 3840), Image.Resampling.LANCZOS)
         image.save(main_path, 'JPEG', quality=84, optimize=True)
         thumb = image.copy()
         thumb.thumbnail((480, 480), Image.Resampling.LANCZOS)

@@ -115,7 +115,7 @@ class MediaUploadTests(Base):
         Image.new('RGB', size, 'navy').save(stream, format=fmt)
         return stream.getvalue()
 
-    def test_valid_image_is_resized_and_thumbnail_created(self):
+    def test_valid_image_is_preserved_and_thumbnail_created(self):
         result = M.save_upload(self.upload(self.image_bytes(size=(2500, 1000))), self.up)
         main = os.path.join(self.up, os.path.basename(result['path']))
         thumb = os.path.join(self.up, os.path.basename(result['thumb_path']))
@@ -123,7 +123,7 @@ class MediaUploadTests(Base):
         self.assertTrue(os.path.isfile(thumb))
         with Image.open(main) as image:
             self.assertEqual(image.format, 'JPEG')
-            self.assertEqual(image.size, (1920, 768))
+            self.assertEqual(image.size, (2500, 1000))
         with Image.open(thumb) as image:
             self.assertEqual(image.size, (480, 192))
 
